@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>연수생 QR 출석 관리 시스템 (DB 연동형)</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- QRCode.js Library -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;700&display=swap');
+        
+        body { font-family: 'Noto Sans KR', sans-serif; }
+
+        /* === 프린트 전용 스타일 수정 (강력한 모드) === */
+        @media print {
+            /* 1. 모든 요소 숨김 */
+            body * {
+                visibility: hidden;
+            }
+            
+            /* 2. QR 결과 영역과 그 하위 요소만 보이게 설정 */
+            #qr-result-area, #qr-result-area * {
+                visibility: visible;
+            }
+
+            /* 3. QR 영역을 문서 최상단으로 강제 이동 및 레이아웃 재설정 */
+            #qr-result-area {
+                position: absolute;
+                left: 0;
+                top: 0;
+                width: 100%;
+                margin: 0;
+                padding: 20px;
+                display: grid !important;
+                grid-template-columns: repeat(2, 1fr); /* A4 용지 가로 2열 배치 */
+                gap: 20px;
+                background: white;
+            }
+
+            /* 4. 카드 스타일 단순화 (잉크 절약 및 가독성) */
+            .qr-card {
+                border: 2px solid #000 !important;
+                box-shadow: none !important;
+                break-inside: avoid;      /* 페이지 넘김 방지 (최신) */
+                page-break-inside: avoid; /* 페이지 넘김 방지 (구형) */
+            }
+            
+            /* 미리보기 안내 문구 등 숨김 */
+            .no-print {
+                display: none !important;
+            }
+        }
+
+        /* 스캐너 포커스 유지를 위한 숨김 인풋 */
+        #scanner-input {
+            opacity: 0; 
+            position: absolute; 
+            z-index: -1;
+        }
+    </style>
+</head>
+<body class="bg-slate-100 min-h-screen flex flex-col">
+
+    <!-- 네비게이션 -->
+    <nav class="bg-indigo-700 text-white shadow-lg no-print shrink-0">
+        <div class="max-w-7xl mx-auto px-4">
+            <div class="flex justify-between items-center py-4">
+                <div class="flex items-center space-x-2">
+                    <i data-lucide="database" class="w-8 h-8"></i>
+                    <div>
+                        <span class="text-xl font-bold block leading-none">Smart 출석 시스템</span>
+                        <span class="text-xs text-indigo-200">ID 매핑 방식 (오류 0%)</span>
+                    </div>
+                </div>
+                <div class="flex space-x-2">
+                    <button onclick="switchTab('register')" id="btn-tab-reg" class="px-4 py-2 rounded-lg bg-indigo-800 font-medium transition">
+                        1. 연수생 등록 & QR
+                    </button>
+                    <button onclick="switchTab('attendance')" id="btn-tab-att" class="px-4 py-2 rounded-lg hover:bg-indigo-600 transition">
+                        2. 출석 체크
+                    </button>
+                    <button onclick="switchTab('manage')" id="btn-tab-man" class="px-4 py-2 rounded-lg hover:bg-indigo-600 transition">
+                        3. 명부 관리
+                    </button>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- 메인 컨텐츠 -->
+    <main class="max-w-7xl mx-auto px-4 py-8 flex-1 w-full">
+        
+        <!-- ================= SECTION 1: 연수생 등록 및 QR 생성 ================= -->
+        <section id="section-register">
+            <div class="flex flex-col lg:flex-row gap-6">
+                
+                <!-- 입력 폼 -->
+                <div class="lg:w-1/2 bg-white rounded-xl shadow-md p-6 no-print h-fit">
+                    <div class="flex justify-between items-center mb-4">
+                        <h2 class="text-xl font-bold text-slate-800 flex items-center">
+                            <i data-lucide="user-plus" class="w-5 h-5 mr-2 text-indigo-600"></i>
+                            신규 연수생 등록
+                        </h2>
+                        <span class="text-xs bg-slate-100 px-2 py-1 rounded text-slate-500">자동 ID 부여됨</span>
+                    </div>
+
+                    <div id="input-rows" class="space-y-3 mb-4">
+                        <!-- JS로 5개 행 생성 -->
+                    </div>
+
+                    <div class="flex justify-end space-x-2">
+                        <button onclick="clearInputs()" class="px-4 py-2 text-slate-500 hover:bg-slate-100 rounded-lg transition text-sm">초기화</button>
+                        <button onclick="registerAndGenerate()" class="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 shadow transition flex items-center font-bold">
+                            <i data-lucide="save" class="w-4 h-4 mr-2"></i>
+                            등록 및 QR 생성
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 생성된 QR 미리보기 (우측) -->
+                <div class="lg:w-1/2">
+                    <div id="qr-preview-area" class="bg-white rounded-xl shadow-md p-6 min-h-[400px]">
+                        <div class="flex justify-between items-center mb-4 border-b pb-4 no-print">
+                            <h3 class="font-bold text-slate-700">QR 출력 미리보기</h3>
+                            <button onclick="handlePrint()" class="px-4 py-2 bg-slate-800 text-white rounded hover:bg-slate-900 transition flex items-center text-sm">
+                                <i data-lucide="printer" class="w-4 h-4 mr-2"></i>
+                                인쇄하기
+                            </button>
+                        </div>
+                        
+                        <!-- 실제 QR 카드들이 들어갈 곳 -->
+                        <div id="qr-result-area" class="grid grid-cols-2 gap-4">
+                            <div class="col-span-2 text-center py-20 text-slate-400">
+                                <i data-lucide="qr-code" class="w-12 h-12 mx-auto mb-2 opacity-50"></i>
+                                <p>좌측에서 정보를 입력하고<br>'등록 및 QR 생성'을 눌러주세요.</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+        <!-- ================= SECTION 2: 출석 체크 (스캔) ================= -->
+        <section id="section-attendance" class="hidden">
+            <div class="flex flex-col gap-6">
+                <!-- 스캐너 상태 바 -->
+                <div class="bg-white rounded-xl shadow-lg p-6 relative overflow-hidden">
+                    <div class="absolute top-0 left-0 w-3 h-full bg-green-500 transition-colors duration-300" id="scan-status-indicator"></div>
+                    
+                    <div class="flex flex-col md:flex-row justify-between items-center gap-4">
+                        <div>
+                            <h2 class="text-2xl font-bold text-slate-800 flex items-center">
+                                <i data-lucide="scan-line" class="w-7 h-7 mr-3 text-green-600"></i>
+                                출석 스캔 대기중
+                            </h2>
+                            <p class="text-slate-500 text-sm mt-1">
+                                QR코드(숫자 ID)를 스캔하면 자동으로 명부에서 찾아 출석 처리합니다.
+                            </p>
+                        </div>
+                        
+                        <div class="flex items-center gap-3">
+                            <div id="last-scanned-info" class="hidden px-4 py-2 bg-indigo-50 border border-indigo-100 rounded-lg flex items-center gap-3">
+                                <!-- 최근 스캔 정보 표시 -->
+                            </div>
+                            
+                            <!-- 숨겨진 입력창 -->
+                            <input type="text" id="scanner-input" autocomplete="off" inputmode="numeric">
+                            
+                            <button onclick="focusScanner()" class="px-5 py-3 bg-green-600 text-white rounded-lg hover:bg-green-700 shadow-lg font-bold flex items-center animate-pulse">
+                                <i data-lucide="mouse-pointer-click" class="w-5 h-5 mr-2"></i>
+                                스캐너 활성화
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 출석 현황 테이블 -->
+                <div class="bg-white rounded-xl shadow-md overflow-hidden">
+                    <div class="p-4 border-b border-slate-200 flex justify-between items-center bg-slate-50">
+                        <div class="flex items-center gap-3">
+                            <h3 class="font-bold text-lg text-slate-700">금일 출석 현황</h3>
+                            <span id="attendance-count" class="bg-indigo-100 text-indigo-700 px-3 py-1 rounded-full text-xs font-bold">0명</span>
+                        </div>
+                        <div class="flex gap-2">
+                            <button onclick="downloadAttendanceCSV()" class="text-sm bg-white border border-slate-300 px-3 py-1.5 rounded hover:bg-slate-50 text-slate-600 flex items-center">
+                                <i data-lucide="download" class="w-3 h-3 mr-1"></i> 엑셀 저장
+                            </button>
+                            <button onclick="resetAttendance()" class="text-sm text-red-500 hover:text-red-700 px-3 py-1.5 font-medium">
+                                기록 초기화
+                            </button>
+                        </div>
+                    </div>
+                    
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse">
+                            <thead class="bg-slate-100 text-slate-500 text-xs uppercase font-bold">
+                                <tr>
+                                    <th class="p-4 w-24">시간</th>
+                                    <th class="p-4 w-20">ID</th>
+                                    <th class="p-4">학교</th>
+                                    <th class="p-4">직위</th>
+                                    <th class="p-4">이름</th>
+                                    <th class="p-4 text-right">상태</th>
+                                </tr>
+                            </thead>
+                            <tbody id="attendance-tbody" class="divide-y divide-slate-100 text-sm text-slate-700">
+                                <tr>
+                                    <td colspan="6" class="p-10 text-center text-slate-400">
+                                        아직 출석한 인원이 없습니다.
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ================= SECTION 3: 명부 관리 (마스터 데이터) ================= -->
+        <section id="section-manage" class="hidden">
+            <div class="bg-white rounded-xl shadow-md p-6">
+                <div class="flex justify-between items-center mb-6">
+                    <div>
+                        <h2 class="text-xl font-bold text-slate-800">등록된 연수생 명부 (Master DB)</h2>
+                        <p class="text-sm text-slate-500">QR코드를 생성한 전체 인원 목록입니다.</p>
+                    </div>
+                    <button onclick="clearMasterDB()" class="text-red-500 border border-red-200 bg-red-50 px-4 py-2 rounded hover:bg-red-100 transition text-sm">
+                        전체 명부 삭제
+                    </button>
+                </div>
+
+                <div class="overflow-x-auto max-h-[600px]">
+                    <table class="w-full text-left border-collapse">
+                        <thead class="sticky top-0 bg-slate-100 text-slate-600 text-xs uppercase font-bold z-10">
+                            <tr>
+                                <th class="p-3 w-20">ID</th>
+                                <th class="p-3">학교</th>
+                                <th class="p-3">직위</th>
+                                <th class="p-3">이름</th>
+                                <th class="p-3">등록일시</th>
+                                <th class="p-3 text-right">관리</th>
+                            </tr>
+                        </thead>
+                        <tbody id="master-tbody" class="divide-y divide-slate-200 text-sm">
+                            <!-- JS 렌더링 -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <script>
+        // === 전역 변수 및 설정 ===
+        lucide.createIcons();
+        
+        // 로컬 스토리지 키
+        const DB_KEY = 'qr_attendance_master_db';  // 전체 연수생 명부
+        const LOG_KEY = 'qr_attendance_log';       // 출석 기록
+        
+        // 상태 변수
+        let masterDB = JSON.parse(localStorage.getItem(DB_KEY)) || [];
+        let attendanceLog = JSON.parse(localStorage.getItem(LOG_KEY)) || [];
+
+        // === 초기화 ===
+        window.onload = function() {
+            createInputRows();
+            renderAttendanceTable();
+            renderMasterTable();
+            
+            // 스캐너 이벤트 리스너
+            const scannerInput = document.getElementById('scanner-input');
+            
+            // 포커스 잃었을 때 경고
+            scannerInput.addEventListener('blur', () => {
+                const indicator = document.getElementById('scan-status-indicator');
+                if(indicator) {
+                    indicator.classList.remove('bg-green-500');
+                    indicator.classList.add('bg-red-500');
+                }
+            });
+            
+            // 포커스 얻었을 때
+            scannerInput.addEventListener('focus', () => {
+                const indicator = document.getElementById('scan-status-indicator');
+                if(indicator) {
+                    indicator.classList.remove('bg-red-500');
+                    indicator.classList.add('bg-green-500');
+                }
+            });
+
+            // 입력 감지 (엔터키)
+            scannerInput.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter') {
+                    const scannedValue = this.value.trim();
+                    if(scannedValue) {
+                        processScan(scannedValue);
+                    }
+                    this.value = ''; // 입력창 비우기
+                }
+            });
+
+            // 스캔 탭에서 아무곳이나 클릭 시 인풋 포커스
+            document.addEventListener('click', (e) => {
+                const scanSection = document.getElementById('section-attendance');
+                if (!scanSection.classList.contains('hidden')) {
+                    // 버튼이나 인풋 클릭이 아닐 때만 포커스
+                    if(!['BUTTON', 'INPUT', 'A'].includes(e.target.tagName)) {
+                        focusScanner();
+                    }
+                }
+            });
+        };
+
+        // === 탭 전환 ===
+        function switchTab(tabName) {
+            ['register', 'attendance', 'manage'].forEach(t => {
+                document.getElementById(`section-${t}`).classList.add('hidden');
+                
+                // 버튼 스타일 리셋
+                const btn = document.getElementById(`btn-tab-${t.substring(0,3)}`);
+                if(t === tabName) {
+                    btn.classList.remove('hover:bg-indigo-600');
+                    btn.classList.add('bg-indigo-800');
+                } else {
+                    btn.classList.add('hover:bg-indigo-600');
+                    btn.classList.remove('bg-indigo-800');
+                }
+            });
+            
+            document.getElementById(`section-${tabName}`).classList.remove('hidden');
+            
+            if(tabName === 'attendance') {
+                setTimeout(focusScanner, 100);
+            } else if (tabName === 'manage') {
+                renderMasterTable();
+            }
+        }
+
+        // === 인쇄 핸들러 (추가) ===
+        function handlePrint() {
+            // QR이 생성되어 있는지 확인
+            const container = document.getElementById('qr-result-area');
+            if(container.children.length === 1 && container.innerText.includes('좌측에서')) {
+                 alert('출력할 QR코드가 없습니다. 먼저 등록을 진행해주세요.');
+                 return;
+            }
+            window.print();
+        }
+
+        // === 1. 등록 및 QR 생성 로직 ===
+        function createInputRows() {
+            const container = document.getElementById('input-rows');
+            container.innerHTML = '';
+            for(let i=0; i<5; i++) {
+                container.innerHTML += `
+                <div class="flex gap-2">
+                    <span class="w-8 h-10 flex items-center justify-center bg-slate-100 rounded text-slate-500 font-bold text-sm">${i+1}</span>
+                    <input type="text" class="input-school flex-1 border border-slate-300 rounded px-3 text-sm focus:outline-none focus:border-indigo-500" placeholder="학교">
+                    <input type="text" class="input-pos w-24 border border-slate-300 rounded px-3 text-sm focus:outline-none focus:border-indigo-500" placeholder="직위">
+                    <input type="text" class="input-name w-24 border border-slate-300 rounded px-3 text-sm focus:outline-none focus:border-indigo-500" placeholder="이름">
+                </div>`;
+            }
+        }
+
+        function clearInputs() {
+            document.querySelectorAll('#input-rows input').forEach(input => input.value = '');
+        }
+
+        // 핵심: 등록 및 QR 생성
+        function registerAndGenerate() {
+            const rows = document.querySelectorAll('#input-rows > div');
+            const newUsers = [];
+            
+            // 현재 DB에서 가장 큰 ID 찾기 (자동 증가)
+            let maxId = masterDB.reduce((max, user) => Math.max(max, parseInt(user.id)), 0);
+            
+            rows.forEach(row => {
+                const school = row.querySelector('.input-school').value.trim();
+                const pos = row.querySelector('.input-pos').value.trim();
+                const name = row.querySelector('.input-name').value.trim();
+                
+                if(school && name) {
+                    maxId++;
+                    newUsers.push({
+                        id: maxId.toString(), // ID는 문자열로 관리
+                        school: school,
+                        position: pos,
+                        name: name,
+                        regDate: new Date().toLocaleString()
+                    });
+                }
+            });
+
+            if(newUsers.length === 0) {
+                alert('최소 1명 이상의 정보를 입력해주세요.');
+                return;
+            }
+
+            // DB 저장
+            masterDB = [...newUsers, ...masterDB]; 
+            // 로컬스토리지 저장
+            localStorage.setItem(DB_KEY, JSON.stringify(masterDB));
+
+            // QR 미리보기 렌더링 (방금 추가한 인원들만)
+            renderQrCards(newUsers);
+            
+            // 입력창 초기화
+            clearInputs();
+        }
+
+        function renderQrCards(users) {
+            const container = document.getElementById('qr-result-area');
+            container.innerHTML = '';
+            
+            users.forEach(user => {
+                const card = document.createElement('div');
+                card.className = 'qr-card bg-white p-4 border rounded flex flex-col items-center justify-center text-center h-auto';
+                
+                // QR 코드 영역
+                const qrDiv = document.createElement('div');
+                qrDiv.className = "mb-2";
+                card.appendChild(qrDiv);
+                
+                // 텍스트 정보
+                const infoDiv = document.createElement('div');
+                infoDiv.innerHTML = `
+                    <div class="text-xs text-slate-400 mb-1">ID: ${user.id}</div>
+                    <div class="text-lg font-bold text-slate-900 leading-tight">${user.name}</div>
+                    <div class="text-sm text-slate-600">${user.position}</div>
+                    <div class="text-xs text-slate-500 mt-1 truncate max-w-[120px]">${user.school}</div>
+                `;
+                card.appendChild(infoDiv);
+                container.appendChild(card);
+
+                // QR 생성 (오직 ID만 포함)
+                new QRCode(qrDiv, {
+                    text: user.id, // 핵심: ID만 넣음
+                    width: 100,
+                    height: 100,
+                    colorDark : "#000000",
+                    colorLight : "#ffffff",
+                    correctLevel : QRCode.CorrectLevel.L
+                });
+            });
+        }
+
+
+        // === 2. 스캔 및 조회 로직 ===
+        function focusScanner() {
+            document.getElementById('scanner-input').focus();
+        }
+
+        function processScan(scannedId) {
+            // 1. 명부(Master DB)에서 ID 검색
+            // scannedId는 문자열임. 정확한 매칭 필요.
+            const user = masterDB.find(u => u.id === scannedId);
+
+            if (!user) {
+                playBeep(200, 300); // 실패음
+                alert(`등록되지 않은 QR ID입니다: ${scannedId}`);
+                return;
+            }
+
+            // 2. 이미 출석했는지 중복 체크 (최근 1분 내)
+            const now = new Date();
+            const lastLog = attendanceLog.find(log => log.id === user.id);
+            // 오늘 날짜인지 체크하는 로직 등을 추가할 수 있음. 여기선 단순 시간차 중복체크
+            if (lastLog) {
+                const timeDiff = now - new Date(lastLog.rawTimestamp);
+                if (timeDiff < 60000) { // 1분 내 재스캔 방지
+                    showLastScanned(user, 'duplicate');
+                    return;
+                }
+            }
+
+            // 3. 출석 기록 추가
+            const newLog = {
+                ...user,
+                timestamp: now.toLocaleTimeString(),
+                rawTimestamp: now.toISOString()
+            };
+
+            attendanceLog.unshift(newLog); // 최신이 위로
+            localStorage.setItem(LOG_KEY, JSON.stringify(attendanceLog));
+            
+            // 4. UI 업데이트
+            renderAttendanceTable();
+            showLastScanned(user, 'success');
+            playBeep(800, 100); // 성공음
+        }
+
+        function showLastScanned(user, status) {
+            const container = document.getElementById('last-scanned-info');
+            container.classList.remove('hidden');
+            
+            if (status === 'success') {
+                container.className = "px-4 py-2 bg-green-50 border border-green-200 rounded-lg flex items-center gap-3 animate-bounce-once";
+                container.innerHTML = `
+                    <div class="bg-green-100 p-2 rounded-full"><i data-lucide="check" class="w-4 h-4 text-green-600"></i></div>
+                    <div>
+                        <div class="text-xs text-green-800 font-bold">출석 확인</div>
+                        <div class="text-sm font-bold text-slate-700">${user.name} (${user.position})</div>
+                    </div>
+                `;
+            } else {
+                container.className = "px-4 py-2 bg-yellow-50 border border-yellow-200 rounded-lg flex items-center gap-3";
+                container.innerHTML = `
+                    <div class="bg-yellow-100 p-2 rounded-full"><i data-lucide="alert-circle" class="w-4 h-4 text-yellow-600"></i></div>
+                    <div>
+                        <div class="text-xs text-yellow-800 font-bold">이미 처리됨</div>
+                        <div class="text-sm font-bold text-slate-700">${user.name}</div>
+                    </div>
+                `;
+            }
+            lucide.createIcons();
+            
+            // 3초 뒤 숨김
+            setTimeout(() => {
+                // container.classList.add('hidden');
+            }, 3000);
+        }
+
+        function renderAttendanceTable() {
+            const tbody = document.getElementById('attendance-tbody');
+            document.getElementById('attendance-count').innerText = `${attendanceLog.length}명`;
+            
+            if (attendanceLog.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="6" class="p-10 text-center text-slate-400">아직 출석한 인원이 없습니다.</td></tr>`;
+                return;
+            }
+
+            tbody.innerHTML = attendanceLog.map(log => `
+                <tr class="border-b border-slate-50 hover:bg-slate-50">
+                    <td class="p-4 text-slate-500 font-mono">${log.timestamp}</td>
+                    <td class="p-4 text-slate-400 text-xs">${log.id}</td>
+                    <td class="p-4 font-medium">${log.school}</td>
+                    <td class="p-4">${log.position}</td>
+                    <td class="p-4 font-bold text-slate-800 text-lg">${log.name}</td>
+                    <td class="p-4 text-right">
+                        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">
+                            출석
+                        </span>
+                    </td>
+                </tr>
+            `).join('');
+        }
+
+        // === 3. 데이터 관리 로직 ===
+        function renderMasterTable() {
+            const tbody = document.getElementById('master-tbody');
+            if (masterDB.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="6" class="p-8 text-center text-slate-400">등록된 데이터가 없습니다.</td></tr>`;
+                return;
+            }
+            
+            // ID 역순 정렬 (최신 등록이 위로)
+            const sortedDB = [...masterDB].sort((a,b) => parseInt(b.id) - parseInt(a.id));
+
+            tbody.innerHTML = sortedDB.map(user => `
+                <tr class="hover:bg-slate-50 border-b border-slate-100">
+                    <td class="p-3 font-mono font-bold text-indigo-600">${user.id}</td>
+                    <td class="p-3">${user.school}</td>
+                    <td class="p-3">${user.position}</td>
+                    <td class="p-3 font-bold">${user.name}</td>
+                    <td class="p-3 text-xs text-slate-400">${user.regDate || '-'}</td>
+                    <td class="p-3 text-right">
+                        <button onclick="deleteUser('${user.id}')" class="text-xs text-red-400 hover:text-red-600 underline">삭제</button>
+                    </td>
+                </tr>
+            `).join('');
+        }
+
+        function deleteUser(id) {
+            if(confirm('정말 이 연수생 정보를 삭제하시겠습니까?\n(이미 출력된 QR코드는 무효화됩니다)')) {
+                masterDB = masterDB.filter(u => u.id !== id);
+                localStorage.setItem(DB_KEY, JSON.stringify(masterDB));
+                renderMasterTable();
+            }
+        }
+
+        function clearMasterDB() {
+            if(confirm('전체 명부를 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다.')) {
+                masterDB = [];
+                localStorage.removeItem(DB_KEY);
+                renderMasterTable();
+            }
+        }
+
+        function resetAttendance() {
+            if(confirm('오늘의 출석 기록을 초기화하시겠습니까?')) {
+                attendanceLog = [];
+                localStorage.removeItem(LOG_KEY);
+                renderAttendanceTable();
+            }
+        }
+
+        function downloadAttendanceCSV() {
+            if(attendanceLog.length === 0) return alert('저장할 데이터가 없습니다.');
+            
+            let csv = "\uFEFF시간,학교,직위,이름\n";
+            attendanceLog.forEach(row => {
+                csv += `${row.timestamp},${row.school},${row.position},${row.name}\n`;
+            });
+            
+            const link = document.createElement("a");
+            link.href = 'data:text/csv;charset=utf-8,' + encodeURI(csv);
+            link.download = `출석부_${new Date().toLocaleDateString()}.csv`;
+            link.click();
+        }
+
+        function playBeep(freq, duration) {
+            try {
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.frequency.value = freq;
+                osc.start();
+                setTimeout(() => osc.stop(), duration);
+            } catch(e) {}
+        }
+    </script>
+</body>
+</html>
